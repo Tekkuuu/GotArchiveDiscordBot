@@ -4,6 +4,9 @@ import { SlashCommandBuilder, AttachmentBuilder, MessageFlags, ChatInputCommandI
 import _ from 'lodash';
 import { groupScheduleByWeek } from '../util/schedule/group.ts';
 import type { Schedule, GroupedScheduleWeek } from '../util/schedule/types.ts';
+import dotenv from 'dotenv';
+
+dotenv.config();
 
 // Font registration (ensure correct path)
 registerFont('assets/fonts/MPLUS2-Bold.ttf', { family: 'M PLUS 2', weight: 'bold' });
@@ -455,7 +458,7 @@ export async function execute(interaction: ChatInputCommandInteraction) {
   const year = interaction.options.getInteger('year');
   const footerText = interaction.options.getString('footer') || '';
 
-  const scheduleUrl = `http://localhost:5173/api/schedule/${year}${week < 10 ? '0' + week : week}`;
+  const scheduleUrl = `${process.env.API_URL!}/api/schedule/${year}${week < 10 ? '0' + week : week}`;
   const scheduleRes = await fetch(scheduleUrl);
 
   if (!scheduleRes.ok) {
