@@ -17,6 +17,8 @@ export type GroupedAnimeEntryGroup = {
     episodes: number[];
     platformIds: number[];
     note: string | null;
+    shortTitle: string | null;
+    logoUrl: string | null;
   }>;
 };
 
@@ -59,6 +61,8 @@ export type ScheduleEntry = {
     titleNative: string;
     titleRomaji: string;
     episodes: number[];
+    shortTitle: string | null;
+    logoUrl: string | null;
     watchedAfter?: Date;
   } | null;
   misc?: {

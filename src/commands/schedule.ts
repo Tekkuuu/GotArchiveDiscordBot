@@ -1,14 +1,18 @@
 import { CanvasRenderingContext2D, createCanvas, loadImage, registerFont } from 'canvas';
-import { format, parseISO } from 'date-fns';
+import { format, parseISO, startOfWeek, endOfWeek } from 'date-fns';
 import { SlashCommandBuilder, AttachmentBuilder, MessageFlags, ChatInputCommandInteraction } from 'discord.js';
 import _ from 'lodash';
 import { groupScheduleByWeek } from '../util/schedule/group.ts';
 import type { Schedule, GroupedScheduleWeek } from '../util/schedule/types.ts';
 import dotenv from 'dotenv';
+import { getLogoBrightness, getOrDownloadLogo } from '../util/schedule/logoCache.ts';
 
 dotenv.config();
 
 registerFont('assets/fonts/MPLUS2-Bold.ttf', { family: 'M PLUS 2', weight: 'bold' });
+
+const BANNER_PATH = 'assets/banner.jpg';
+const MIN_SCHEDULE_WIDTH = 1000; // px
 
 const theme = {
   card: {
@@ -36,13 +40,24 @@ const theme = {
     titleFont: (weight = "bold") => `${weight} 22px "M PLUS 2", "Open Sans", "Inter", Sans`,
     descriptionFont: (weight = "normal") => `${weight} 22px "M PLUS 2", "Open Sans", "Inter", Sans`,
     logoBoxSize: 0,
-    logoBoxColor: '#151515',
+    logoBoxColorDark: '#151515',
+    logoBoxColorLight: '#EAEAEA',
+    logoBoxHeight: 48,
+    emptyText: '> No stream <',
+    emptyTextFont: 'bold 22px "M PLUS 2", "Open Sans", "Inter", Sans',
+    emptyTextColor: '#888888',
   },
   header: {
     height: 52,
     background: '#F5BF03',
     textColor: '#232323',
     font: 'bold 32px "M PLUS 2", "Open Sans", "Inter", Sans'
+  },
+  weekBar: {
+    height: 52,
+    background: '#151515',
+    textColor: '#F5BF03',
+    font: 'bold 28px "M PLUS 2", "Open Sans", "Inter", Sans'
   },
   timeBar: {
     height: 36,
@@ -53,7 +68,7 @@ const theme = {
     gap: 10
   },
   canvas: {
-    width: 0, // Will adjust dynamically
+    width: 0,
     background: '#080808'
   },
   footer: {
@@ -69,7 +84,7 @@ const theme = {
   platform: {
     gap: 10
   },
-  padding: 16, // uniform padding around the entire schedule
+  padding: 16,
 };
 
 const platformIdMap = new Map([
@@ -101,7 +116,6 @@ async function getPlatformIcon(platformName: string) {
 
 export function episodesToRanges(episodes: number[]): string {
   if (!episodes || episodes.length === 0) return '';
-  // Sort and uniq to avoid duplicates or unsorted arrays
   const sorted = _.sortBy(_.uniq(episodes));
   const ranges: string[] = [];
   let start = sorted[0];
@@ -115,12 +129,10 @@ export function episodesToRanges(episodes: number[]): string {
       start = end = sorted[i];
     }
   }
-  // Push the last range
   ranges.push(start === end ? `${start}` : `${start}-${end}`);
   return ranges.join(', ');
 }
 
-// Helper: Measure the minimum width required for the schedule, given all text, icons, etc.
 async function calculateMinCanvasWidth(
   weekdays: GroupedScheduleWeek,
   ctx: CanvasRenderingContext2D
@@ -134,11 +146,10 @@ async function calculateMinCanvasWidth(
     fontFamily
   } = theme.card;
   const timeFont = theme.timeBar.font;
-  const timeBoxGap = 24; // must match your actual spacing
-  const afterTimeGap = 138; // must match your actual spacing
+  const timeBoxGap = 24;
+  const afterTimeGap = 138;
   let maxWidth = 0;
 
-  // Platform icon size
   const platformIconSize = theme.timeBar.iconSize;
   const platformGap = theme.platform.gap;
 
@@ -154,27 +165,23 @@ async function calculateMinCanvasWidth(
           break;
       }
       for (const group of entriesArr) {
-        // Compose the string: (time) title (description)
         let lines: string[] = [];
         for (const entry of group) {
-          const title = entry.titleEnglish || entry.titleRomaji || entry.titleNative || entry.title;
+          const title = entry.shortTitle || entry.titleEnglish || entry.titleRomaji || entry.titleNative || entry.title;
           const desc = entry.episodes && entry.episodes.length
             ? episodesToRanges(entry.episodes)
             : entry.description || '';
           lines.push(`${title}${desc ? ` (${desc})` : ''}`);
         }
-        // Time
         ctx.font = timeFont;
-        const timeStr = `(17:30 BST)`; // use average length for BST
+        const timeStr = `(17:30 BST)`;
         const timeWidth = ctx.measureText(timeStr).width;
 
-        // Titles + desc
         let textWidth = 0;
         for (const line of lines) {
           ctx.font = titleFont("bold");
           const titleOnly = line.replace(/\s*\(.+\)$/, '');
           let width = ctx.measureText(titleOnly).width;
-          // add description width if present
           const match = line.match(/\((.+)\)$/);
           if (match) {
             ctx.font = descriptionFont("bold");
@@ -183,14 +190,12 @@ async function calculateMinCanvasWidth(
           textWidth = Math.max(width, textWidth);
         }
 
-        // Platform icons: estimate max width for up to 2 icons (can increase if you want)
         const platforms = group[0]?.platformIds ?? group[0]?.platforms ?? [];
         let iconWidth = 0;
         if (platforms.length > 0) {
           iconWidth = platforms.length * platformIconSize + (platforms.length - 1) * platformGap + iconPadding * 2;
         }
 
-        // Compose: logo + gap + time + gap + text + gap + icons + some safety margin
         const totalWidth =
           logoBoxSize +
           timeBoxGap + timeWidth +
@@ -201,7 +206,6 @@ async function calculateMinCanvasWidth(
       }
     }
   }
-  // Also ensure it's at least a default
   return Math.ceil(maxWidth + theme.padding * 2);
 }
 
@@ -224,18 +228,20 @@ async function drawCardWithTime(
   iconSize: number,
   platformGap: number,
   cardHeight: number,
-  rounded: boolean = true
+  rounded: boolean = true,
+  logoUrl?: string,
+  isEmptyCard?: boolean
 ) {
   const {
     background, shadowColor, shadowBlur, titleFont, descriptionFont, titleColor, descriptionColor, timeColor,
-    iconOffset, iconPadding, iconShadow, iconBg, rowGap, logoBoxSize, logoBoxColor
+    iconOffset, iconPadding, iconShadow, iconBg, rowGap, logoBoxSize, logoBoxHeight, emptyText, emptyTextFont, emptyTextColor
   } = theme.card;
 
   let logicalHeight = cardHeight;
   if (entries.length > 1) {
     logicalHeight = cardHeight + (theme.card.titleFontSize + rowGap) * (entries.length - 1);
   }
-  const actualCardHeight = Math.max(logicalHeight, logoBoxSize);
+  const actualCardHeight = Math.max(logicalHeight, logoBoxHeight);
 
   ctx.save();
   ctx.shadowColor = shadowColor;
@@ -245,14 +251,47 @@ async function drawCardWithTime(
   ctx.fill();
   ctx.restore();
 
+  if (isEmptyCard) {
+    ctx.save();
+    ctx.font = emptyTextFont;
+    ctx.fillStyle = emptyTextColor;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(
+      emptyText,
+      x + width / 2,
+      y + actualCardHeight / 2
+    );
+    ctx.restore();
+    return;
+  }
+
+  // ...rest of drawCardWithTime unchanged...
   const logoBoxX = x;
-  const logoBoxY = y + (actualCardHeight - logoBoxSize) / 2;
-  ctx.save();
-  ctx.beginPath();
-  ctx.roundRect(logoBoxX, logoBoxY, logoBoxSize, logoBoxSize, 12);
-  ctx.fillStyle = logoBoxColor;
-  ctx.fill();
-  ctx.restore();
+  const logoBoxY = y;
+  let logoBoxColor = theme.card.logoBoxColorDark;
+  if (logoUrl && logoBoxSize > 0) {
+    const brightness = await getLogoBrightness(logoUrl, logoBoxHeight);
+    if (brightness === 'dark') {
+      logoBoxColor = theme.card.logoBoxColorLight;
+    }
+  }
+  if (logoBoxSize > 0) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(logoBoxX, logoBoxY, logoBoxSize, logoBoxHeight, 12);
+    ctx.fillStyle = logoBoxColor;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  if (logoUrl && logoBoxSize > 0) {
+    const logo = await getOrDownloadLogo(logoUrl, logoBoxHeight);
+    if (logo) {
+      const offsetX = logoBoxX + (logoBoxSize - logo.width) / 2;
+      ctx.drawImage(logo.image, offsetX, logoBoxY, logo.width, logoBoxHeight);
+    }
+  }
 
   const timeBoxX = logoBoxX + logoBoxSize + 24;
   ctx.font = theme.timeBar.font;
@@ -262,7 +301,6 @@ async function drawCardWithTime(
   const timeY = y + actualCardHeight / 2;
   ctx.fillText(`(${entries[0].time})`, timeBoxX, timeY);
 
-  // Titles/descriptions block
   const blockX = timeBoxX + 138;
   const totalTextHeight = entries.length * theme.card.titleFontSize + (entries.length - 1) * rowGap;
   let blockY = y + (actualCardHeight - totalTextHeight) / 2;
@@ -366,6 +404,17 @@ function roundRectCustom(
   ctx.closePath();
 }
 
+function getWeekRangeString(weekdays: GroupedScheduleWeek): string {
+  if (!weekdays.length) return '';
+  const firstDate = parseISO(weekdays[0].date);
+  const lastDate = parseISO(weekdays[weekdays.length - 1].date);
+
+  // Use ordinal format (e.g. Sep 1st), always same year
+  const startStr = format(firstDate, 'MMM do');
+  const endStr = format(lastDate, 'MMM do');
+  return `${startStr} - ${endStr}`;
+}
+
 export async function drawFullScheduleImage(weekdays: GroupedScheduleWeek, footerText: string) {
   const weekdayBoxWidth = 90;
   const cardGap = theme.card.gap;
@@ -373,49 +422,86 @@ export async function drawFullScheduleImage(weekdays: GroupedScheduleWeek, foote
   const cardRadius = theme.card.radius;
   const paddingX = theme.card.paddingX;
   const columnGap = 16;
-  const logoBoxSize = theme.card.logoBoxSize;
+  const maxLogoHeight = theme.card.logoBoxHeight;
   const padding = theme.padding;
 
+  // --- Pre-calculate all unique logos and set logoBoxSize ---
+  const uniqueLogoUrls = new Set<string>();
+  for (const weekday of weekdays) {
+    for (const group of weekday.entries) {
+      if (group.type === 'anime') {
+        for (const entry of group.entries) {
+          if (entry.logoUrl) {
+            uniqueLogoUrls.add(entry.logoUrl);
+          }
+        }
+      }
+    }
+  }
+
+  let maxLogoWidth = 0;
+  for (const url of uniqueLogoUrls) {
+    const logo = await getOrDownloadLogo(url, maxLogoHeight);
+    if (logo && logo.width > maxLogoWidth) {
+      maxLogoWidth = logo.width;
+    }
+  }
+  theme.card.logoBoxSize = maxLogoWidth > 0 ? maxLogoWidth : 0;
+
   // --- Pre-calculate minimum width based on text ---
-  const minWidthCanvas = createCanvas(2000, 200); // dummy for measuring text
+  const minWidthCanvas = createCanvas(2000, 200);
   const minCtx = minWidthCanvas.getContext('2d');
   const minWidth = await calculateMinCanvasWidth(weekdays, minCtx);
   const { background } = theme.canvas;
-  const width = Math.max(theme.canvas.width, minWidth);
+
+  // --- Load banner and calculate banner height for schedule width ---
+  const bannerImage = await loadImage(BANNER_PATH);
+  let scheduleWidth = Math.max(theme.canvas.width, minWidth, MIN_SCHEDULE_WIDTH);
+  let bannerScale = scheduleWidth / bannerImage.width;
+  const bannerDrawWidth = scheduleWidth;
+  const bannerDrawHeight = Math.round(bannerImage.height * bannerScale);
+
+  // --- Calculate week range bar height ---
+  const weekBarHeight = theme.weekBar.height;
+  const weekRange = getWeekRangeString(weekdays);
 
   // Footer lines and height
   const footerLines = footerText.split('|').map(s => s.trim()).filter(s => s.length > 0);
   const footerHeightPx = footerLines.length * theme.footer.heightPerLine + theme.footer.gap * 2;
 
   // --- Calculate total height and heights per day ---
-  let totalHeight = 0;
+  let totalHeight = bannerDrawHeight + weekBarHeight;
   const dayBoxHeights: number[] = [];
-  const dayCardEntries: Array<Array<{ entries: Array<{ time: string, title: string, description: string }>, platforms: number[] }>> = [];
+  type CardGroup = { entries: Array<{ time: string, title: string, description: string }>, platforms: number[], logoUrl?: string, isEmptyCard?: boolean };
+  const dayCardEntries: Array<CardGroup[]> = [];
 
   for (const weekday of weekdays) {
-    let cardGroups: Array<{ entries: Array<{ time: string, title: string, description: string }>, platforms: number[] }> = [];
+    let cardGroups: CardGroup[] = [];
     for (const timeGroup of weekday.entries) {
       switch (timeGroup.type) {
         case 'anime':
           for (const group of Object.values(_.groupBy(timeGroup.entries, 'animeId'))) {
+            const firstEntry = group[0];
             if (group.length === 1) {
-              const entry = group[0];
+              const entry = firstEntry;
               cardGroups.push({
                 entries: [{
                   time: formatTimeBST(timeGroup.date, timeGroup.time),
-                  title: entry.titleEnglish || entry.titleRomaji || entry.titleNative,
+                  title: entry.shortTitle || entry.titleEnglish || entry.titleRomaji || entry.titleNative,
                   description: episodesToRanges(entry.episodes)
                 }],
-                platforms: entry.platformIds
+                platforms: entry.platformIds,
+                logoUrl: entry.logoUrl || undefined
               });
             } else {
               cardGroups.push({
                 entries: group.map(e => ({
                   time: formatTimeBST(timeGroup.date, timeGroup.time),
-                  title: e.titleEnglish || e.titleRomaji || e.titleNative,
+                  title: e.shortTitle || e.titleEnglish || e.titleRomaji || e.titleNative,
                   description: episodesToRanges(e.episodes)
                 })),
-                platforms: group[0].platformIds
+                platforms: firstEntry.platformIds,
+                logoUrl: firstEntry.logoUrl || undefined
               });
             }
           }
@@ -428,14 +514,22 @@ export async function drawFullScheduleImage(weekdays: GroupedScheduleWeek, foote
                 title: entry.title,
                 description: entry.description || ''
               }],
-              platforms: entry.platformIds
+              platforms: entry.platformIds,
+              logoUrl: undefined
             });
           }
           break;
       }
     }
+
+    // Insert empty card if no entries for this weekday
     if (cardGroups.length === 0) {
-      cardGroups.push({ entries: [], platforms: [] });
+      cardGroups.push({
+        entries: [{ time: '', title: '', description: '' }],
+        platforms: [],
+        logoUrl: undefined,
+        isEmptyCard: true
+      });
     }
     dayCardEntries.push(cardGroups);
 
@@ -445,39 +539,52 @@ export async function drawFullScheduleImage(weekdays: GroupedScheduleWeek, foote
       if (group.entries.length > 1) {
         logicalHeight = cardHeight + (theme.card.titleFontSize + theme.card.rowGap) * (group.entries.length - 1);
       }
-      const actualCardHeight = Math.max(logicalHeight, logoBoxSize);
+      const actualCardHeight = Math.max(logicalHeight, theme.card.logoBoxHeight);
       boxHeight += actualCardHeight + cardGap;
     }
-    if (boxHeight) boxHeight -= cardGap; // last card group no gap after
+    if (boxHeight) boxHeight -= cardGap;
     dayBoxHeights.push(boxHeight);
     totalHeight += boxHeight + cardGap;
   }
   totalHeight += footerHeightPx;
 
   // --- Draw ---
-  const canvas = createCanvas(width, totalHeight + padding * 2);
+  const canvas = createCanvas(scheduleWidth, totalHeight + theme.padding * 2);
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = background;
-  ctx.fillRect(0, 0, width, totalHeight + padding * 2);
+  ctx.fillRect(0, 0, scheduleWidth, totalHeight + theme.padding * 2);
 
-  let y = padding;
+  // Draw banner at the top
+  ctx.drawImage(bannerImage, 0, 0, bannerDrawWidth, bannerDrawHeight);
+
+  // Draw week range bar
+  ctx.save();
+  ctx.fillStyle = theme.weekBar.background;
+  ctx.fillRect(0, bannerDrawHeight, scheduleWidth, weekBarHeight);
+  ctx.font = theme.weekBar.font;
+  ctx.fillStyle = theme.weekBar.textColor;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(weekRange, scheduleWidth / 2, bannerDrawHeight + weekBarHeight / 2);
+  ctx.restore();
+
+  let y = bannerDrawHeight + weekBarHeight + theme.padding;
   for (let i = 0; i < weekdays.length; i++) {
     const weekday = weekdays[i];
     const cardGroups = dayCardEntries[i];
     const boxHeight = dayBoxHeights[i];
 
-    // Draw the yellow weekday bar (vertical, rounded, centered label)
     ctx.save();
     ctx.beginPath();
-    ctx.moveTo(paddingX + cardRadius + padding, y);
-    ctx.lineTo(paddingX + weekdayBoxWidth - cardRadius + padding, y);
-    ctx.quadraticCurveTo(paddingX + weekdayBoxWidth + padding, y, paddingX + weekdayBoxWidth + padding, y + cardRadius);
-    ctx.lineTo(paddingX + weekdayBoxWidth + padding, y + boxHeight - cardRadius);
-    ctx.quadraticCurveTo(paddingX + weekdayBoxWidth + padding, y + boxHeight, paddingX + weekdayBoxWidth - cardRadius + padding, y + boxHeight);
-    ctx.lineTo(paddingX + cardRadius + padding, y + boxHeight);
-    ctx.quadraticCurveTo(paddingX + padding, y + boxHeight, paddingX + padding, y + boxHeight - cardRadius);
-    ctx.lineTo(paddingX + padding, y + cardRadius);
-    ctx.quadraticCurveTo(paddingX + padding, y, paddingX + cardRadius + padding, y);
+    ctx.moveTo(paddingX + cardRadius + theme.padding, y);
+    ctx.lineTo(paddingX + weekdayBoxWidth - cardRadius + theme.padding, y);
+    ctx.quadraticCurveTo(paddingX + weekdayBoxWidth + theme.padding, y, paddingX + weekdayBoxWidth + theme.padding, y + cardRadius);
+    ctx.lineTo(paddingX + weekdayBoxWidth + theme.padding, y + boxHeight - cardRadius);
+    ctx.quadraticCurveTo(paddingX + weekdayBoxWidth + theme.padding, y + boxHeight, paddingX + weekdayBoxWidth - cardRadius + theme.padding, y + boxHeight);
+    ctx.lineTo(paddingX + cardRadius + theme.padding, y + boxHeight);
+    ctx.quadraticCurveTo(paddingX + theme.padding, y + boxHeight, paddingX + theme.padding, y + boxHeight - cardRadius);
+    ctx.lineTo(paddingX + theme.padding, y + cardRadius);
+    ctx.quadraticCurveTo(paddingX + theme.padding, y, paddingX + cardRadius + theme.padding, y);
     ctx.closePath();
     ctx.fillStyle = theme.header.background;
     ctx.fill();
@@ -490,10 +597,9 @@ export async function drawFullScheduleImage(weekdays: GroupedScheduleWeek, foote
     ctx.textBaseline = 'middle';
     const d = parseISO(weekday.date);
     const label = format(d, 'eee');
-    ctx.fillText(label, paddingX + weekdayBoxWidth / 2 + padding, y + boxHeight / 2);
+    ctx.fillText(label, paddingX + weekdayBoxWidth / 2 + theme.padding, y + boxHeight / 2);
     ctx.restore();
 
-    // Cards for this day
     let cardY = y;
     for (const group of cardGroups) {
       if (group.entries.length === 0) continue;
@@ -502,20 +608,23 @@ export async function drawFullScheduleImage(weekdays: GroupedScheduleWeek, foote
       if (group.entries.length > 1) {
         logicalHeight = cardHeight + (theme.card.titleFontSize + theme.card.rowGap) * (group.entries.length - 1);
       }
-      const actualCardHeight = Math.max(logicalHeight, logoBoxSize);
+      const actualCardHeight = Math.max(logicalHeight, theme.card.logoBoxHeight);
 
       await drawCardWithTime(
         ctx,
-        paddingX + weekdayBoxWidth + columnGap + padding,
+        paddingX + weekdayBoxWidth + columnGap + theme.padding,
         cardY,
-        width - paddingX * 2 - weekdayBoxWidth - columnGap - padding * 2,
+        scheduleWidth - paddingX * 2 - weekdayBoxWidth - columnGap - theme.padding * 2,
         actualCardHeight,
         cardRadius,
         group.entries,
         group.platforms,
         theme.timeBar.iconSize,
         theme.platform.gap,
-        cardHeight
+        cardHeight,
+        true,
+        group.logoUrl,
+        group.isEmptyCard
       );
       cardY += actualCardHeight + cardGap;
     }
@@ -524,12 +633,12 @@ export async function drawFullScheduleImage(weekdays: GroupedScheduleWeek, foote
 
   // Footer rounded rectangle
   if (footerLines.length > 0) {
-    const footerBoxWidth = width - padding * 2 - theme.footer.paddingX * 2;
+    const footerBoxWidth = scheduleWidth - theme.padding * 2 - theme.footer.paddingX * 2;
     ctx.save();
     ctx.beginPath();
     roundRectCustom(
       ctx,
-      padding + theme.footer.paddingX,
+      theme.padding + theme.footer.paddingX,
       y,
       footerBoxWidth,
       footerHeightPx,
@@ -540,14 +649,13 @@ export async function drawFullScheduleImage(weekdays: GroupedScheduleWeek, foote
     ctx.fill();
     ctx.restore();
 
-    // Center each line vertically within the footer box
     let footerLineY = y + theme.footer.gap + theme.footer.heightPerLine / 2;
     ctx.font = theme.footer.font;
     ctx.fillStyle = theme.footer.textColor;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     for (let line of footerLines) {
-      ctx.fillText(line, padding + theme.footer.paddingX + 8, footerLineY);
+      ctx.fillText(line, theme.padding + theme.footer.paddingX + 8, footerLineY);
       footerLineY += theme.footer.heightPerLine;
     }
   }
@@ -555,7 +663,6 @@ export async function drawFullScheduleImage(weekdays: GroupedScheduleWeek, foote
   return canvas.toBuffer();
 }
 
-// --- DISCORD COMMAND (unchanged) ---
 export const data = new SlashCommandBuilder()
   .setName('schedule_image')
   .setDescription('Get weekly anime schedule as a single image card')
@@ -594,8 +701,9 @@ export async function execute(interaction: ChatInputCommandInteraction) {
   const scheduleJson = await scheduleRes.json() as Schedule;
   const weekdays = groupScheduleByWeek(scheduleJson);
 
+  await interaction.deferReply();
   const imgBuffer = await drawFullScheduleImage(weekdays, footerText);
   const attachment = new AttachmentBuilder(imgBuffer, { name: `schedule.png` });
 
-  await interaction.reply({ files: [attachment] });
+  await interaction.editReply({ files: [attachment] });
 }

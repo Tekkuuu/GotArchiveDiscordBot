@@ -55,7 +55,9 @@ export function groupScheduleToWeekdays(merged: any[]): any[] {
               titleRomaji: a.titleRomaji ?? null,
               episodes: a.episodes ?? [],
               platformIds: animeEntry.scheduleEntry.platformIds,
-              note: animeEntry.scheduleEntry.note
+              note: animeEntry.scheduleEntry.note,
+              shortTitle: a.shortTitle ?? null,
+              logoUrl: a.logoUrl ?? null,
             }
           })
         };
