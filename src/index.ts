@@ -1,5 +1,5 @@
 import { Client, Collection, GatewayIntentBits, Events, MessageFlags } from 'discord.js';
-import { schedule } from './commands/index.ts';
+import { schedule, sgen } from './commands/index.ts';
 import dotenv from 'dotenv';
 
 dotenv.config();
@@ -10,6 +10,7 @@ const GUILD_ID = process.env.GUILD_ID!; // For dev: your test server ID
 
 const commands = new Collection<string, any>([
   [schedule.data.name, schedule],
+  [sgen.data.name, sgen],
 ]);
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
