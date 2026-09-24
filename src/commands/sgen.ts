@@ -27,7 +27,7 @@ export async function execute(interaction: ChatInputCommandInteraction) {
   const week = interaction.options.getInteger("week")!;
   const year = interaction.options.getInteger("year")!;
   const datecode = `${year}${week < 10 ? "0" + week : week}`;
-  const scheduleUrl = `${process.env.API_URL!}/gotgames/schedule/compact?datecode=${datecode}`;
+  const scheduleUrl = `${process.env.API_URL!}/gotgames/schedule/compact?datecode=${datecode}&tz=BST`;
 
   await interaction.deferReply();
 
@@ -35,6 +35,7 @@ export async function execute(interaction: ChatInputCommandInteraction) {
   try {
     browser = await puppeteer.launch({
       headless: true,
+      executablePath: "/usr/bin/chromium",
       args: ["--no-sandbox", "--disable-setuid-sandbox"],
     });
 
