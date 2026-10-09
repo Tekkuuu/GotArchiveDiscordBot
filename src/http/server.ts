@@ -4,6 +4,7 @@ import { timingSafeEqual } from "node:crypto";
 import { AttachmentBuilder } from "discord.js";
 import type { Client, Message, MessageCreateOptions, TextBasedChannel } from "discord.js";
 import { renderScheduleImage } from "../util/screenshot.ts";
+import { invalidateDatecode } from "../util/imageStore.ts";
 
 /** A Discord channel to post a schedule update to. */
 interface TargetPayload {
@@ -195,13 +196,17 @@ export function startBotServer(client: Client): http.Server {
       return;
     }
 
+    // The published schedule is the source of truth now: drop any stored
+    // images for this week so later reads regenerate from the fresh state.
+    await invalidateDatecode(payload.datecode);
+
     // Render at most once per (datecode, timezone) within a single request.
     const renderCache = new Map<string, Promise<Buffer>>();
     const render = (datecode: string, timeZone: string): Promise<Buffer> => {
       const key = `${datecode}|${timeZone}`;
       let pending = renderCache.get(key);
       if (!pending) {
-        pending = renderScheduleImage(datecode, timeZone);
+        pending = renderScheduleImage(datecode, timeZone, { force: true });
         renderCache.set(key, pending);
       }
       return pending;

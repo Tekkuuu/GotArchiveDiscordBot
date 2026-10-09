@@ -14,6 +14,7 @@ import {
   today,
 } from "./commands/index.ts";
 import { startBotServer } from "./http/server.ts";
+import { closeBrowser } from "./util/screenshot.ts";
 import dotenv from "dotenv";
 
 dotenv.config();
@@ -87,3 +88,17 @@ client.on(Events.InteractionCreate, async (interaction) => {
 });
 
 client.login(TOKEN);
+
+/** Shut down cleanly on Railway/container stop signals. */
+async function shutdown() {
+  try {
+    await closeBrowser();
+  } catch {
+    // ignore
+  }
+  client.destroy();
+  process.exit(0);
+}
+
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);

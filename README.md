@@ -39,17 +39,11 @@ the website enforces this):
    ```
    npm install
    ```
-2. Puppeteer needs a browser. Either:
-   - approve its install script so it can download a bundled Chrome:
-     ```
-     npm install-scripts approve puppeteer
-     npm install
-     ```
-   - or point at a system browser with `CHROME_PATH` (e.g. `/usr/bin/brave`),
-     or install Chromium.
-
-   The command auto-detects common Chromium/Chrome/Brave paths, falling back to
-   Puppeteer's bundled browser.
+2. Rendering uses a Chromium:
+   - **Dev:** use a system browser. The code auto-detects common
+     Chromium/Chrome/Brave paths, or set `CHROME_PATH` (e.g. `/usr/bin/brave`).
+   - **Production:** the Docker image bundles a headless build via
+     `@sparticuz/chromium` — no system browser needed.
 3. Configure `.env`:
    ```
    BOT_TOKEN=...
@@ -59,6 +53,9 @@ the website enforces this):
    BOT_API_TOKEN=...                # must match BOT_API_TOKEN in the website's .env
    PORT=3000                        # port for the internal bot API (default 3000)
    # CHROME_PATH=/usr/bin/chromium   # optional override
+   # IMAGE_STORE_DIR=/data           # persistent image store (default /data)
+   # RENDER_CONCURRENCY=2            # max renders at once
+   # RENDER_QUEUE_MAX=20             # max queued renders before "busy"
    ```
 4. Register the slash commands:
    ```
@@ -68,6 +65,32 @@ the website enforces this):
    ```
    npm run dev
    ```
+
+## Rendering
+
+Screenshots render through one long-lived Chromium (not one per request):
+
+- **Single-flight** — concurrent requests for the same week + timezone share a
+  single render.
+- **Store** — rendered PNGs are cached (disk if `IMAGE_STORE_DIR` is writable,
+  otherwise in memory). `send-update` invalidates the week so reads regenerate
+  from the freshly published state.
+- **Bounded concurrency** — at most `RENDER_CONCURRENCY` renders run at once;
+  further requests queue up to `RENDER_QUEUE_MAX`, then get a friendly "busy".
+- `/schedule` also has a small per-user cooldown.
+
+In production, mount a volume at `IMAGE_STORE_DIR` (default `/data`) so the cache
+survives restarts. Without a writable directory it silently falls back to memory.
+
+## Deploy (Docker)
+
+The repo builds with the included `Dockerfile` (`node:22-slim` + the runtime
+libraries `@sparticuz/chromium` needs). `npm start` runs the TypeScript directly
+via `tsx`.
+
+- Build locally: `docker build -t gotarchive-bot .`
+- Attach a Railway **volume at `/data`** for the image cache.
+- Point the website's `BOT_BASE_URL` at the bot's internal URL.
 
 ## Internal API
 
