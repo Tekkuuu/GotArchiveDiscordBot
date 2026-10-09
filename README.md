@@ -8,7 +8,7 @@ Public:
 
 - `/schedule` — **this week's** schedule image. **Ephemeral** (only you see it), so
   you can view it in any timezone without spamming the channel.
-  - `timezone` — optional IANA zone, e.g. `Europe/London` (default: `Europe/London`)
+  - `timezone` — pick from a curated list (default: `Europe/London`)
 - `/today` — what's airing today, with platform links. Times render in each
   viewer's local zone.
 - `/verify` — replies privately with whether your Discord account is linked to a
